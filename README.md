@@ -1,6 +1,6 @@
 # Radar CUR for Amazon EKS
 
-> The default image is pending publication. Set `image.repository` to an accessible build before installing.
+The public image supports Linux AMD64 nodes. The default installation pulls it anonymously.
 
 ## Customer-hosted EKS deployment
 
