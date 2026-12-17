@@ -1,0 +1,99 @@
+{{- if .Values.aws.enabled }}
+{{- $name := .Release.Name }}
+{{- $host := default (printf "%s-db" $name) .Values.database.host }}
+{{- $db := .Values.database }}
+{{- if not $db.host }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $host }}
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/instance: {{ $name }}
+    app.kubernetes.io/component: database
+  ports:
+    - {name: postgres, port: 5432}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $host }}
+spec:
+  serviceName: {{ $host }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+      app.kubernetes.io/component: database
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $name }}
+        app.kubernetes.io/component: database
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: postgres:18-bookworm
+          env:
+            - {name: POSTGRES_DB, value: radar_cur}
+            - {name: POSTGRES_USER, value: etl}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ $db.existingSecret | quote }}, key: {{ $db.writerKey | quote }}}
+            - {name: PGDATA, value: /pgdata/data}
+          readinessProbe:
+            exec: {command: [pg_isready, -h, "127.0.0.1", -U, etl, -d, radar_cur]}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          volumeMounts:
+            - {name: postgres, mountPath: /pgdata}
+      {{- if $db.existingClaim }}
+      volumes:
+        - name: postgres
+          persistentVolumeClaim: {claimName: {{ $db.existingClaim | quote }}}
+      {{- end }}
+  {{- if not $db.existingClaim }}
+  volumeClaimTemplates:
+    - metadata: {name: postgres}
+      spec:
+        {{- with $db.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: {{ $db.storage | quote }}}
+  {{- end }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-portal
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+      app.kubernetes.io/component: portal
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $name }}
+        app.kubernetes.io/component: portal
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: portal
+          image: {{ include "radar-cur.image" . }}
+          imagePullPolicy: {{ include "radar-cur.pullPolicy" . }}
+          command: [python3, src/serve-dashboard.py]
+          ports:
+            - {name: http, containerPort: 3037}
+          env:
+            - {name: PILOT_MODE, value: eks}
+            {{- include "radar-cur.dbEnv" (dict "host" $host "user" "grafana" "key" $db.readerKey "database" $db) | nindent 12 }}
+{{- end }}

@@ -1,0 +1,110 @@
+{{- if .Values.aws.enabled }}
+{{- if not .Values.aws.feeds }}{{ fail "Set at least one aws.feeds entry" }}{{ end }}
+{{- $name := .Release.Name }}
+{{- $host := default (printf "%s-db" $name) .Values.database.host }}
+{{- $db := .Values.database }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-collector
+  annotations:
+    eks.amazonaws.com/role-arn: {{ required "Set aws.roleArn to the customer IRSA role" .Values.aws.roleArn | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-feeds
+data:
+  feeds.json: {{ dict "feeds" .Values.aws.feeds "clusterArns" .Values.aws.clusterArns | toJson | quote }}
+{{- if not .Values.collector.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-collector
+spec:
+  {{- with .Values.collector.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: {{ .Values.collector.storage | quote }}}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}-collector
+spec:
+  schedule: {{ .Values.collector.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          serviceAccountName: {{ $name }}-collector
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets: {{ toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: collector
+              image: {{ include "radar-cur.image" . }}
+              imagePullPolicy: {{ include "radar-cur.pullPolicy" . }}
+              command: [bash, -ec]
+              args:
+                - |
+                  psql -X -v ON_ERROR_STOP=1 --single-transaction -f sql/schema.sql -f sql/workload-split-schema.sql -f sql/eks-pilot-schema.sql -f sql/eks-pilot-password.sql
+                  exec python3 src/collect-eks-pilot.py
+              env:
+                {{- include "radar-cur.dbEnv" (dict "host" $host "user" "etl" "key" $db.writerKey "database" $db) | nindent 16 }}
+                {{- include "radar-cur.s3Env" . | nindent 16 }}
+                - name: GRAFANA_DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef: {name: {{ $db.existingSecret | quote }}, key: {{ $db.readerKey | quote }}}
+                - {name: CAST_API_REGION, value: {{ .Values.cast.region | quote }}}
+                - {name: CAST_ORG_ID, value: {{ required "Set cast.organizationId" .Values.cast.organizationId | quote }}}
+                - name: CASTAI_API_KEY
+                  valueFrom:
+                    secretKeyRef: {name: {{ .Values.cast.existingSecret | quote }}, key: {{ .Values.cast.key | quote }}}
+              volumeMounts:
+                - {name: feeds, mountPath: /config, readOnly: true}
+                - {name: state, mountPath: /app/.local}
+          volumes:
+            - name: feeds
+              configMap: {name: {{ $name }}-feeds}
+            - name: state
+              persistentVolumeClaim: {claimName: {{ default (printf "%s-collector" $name) .Values.collector.existingClaim | quote }}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $name }}-s3-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 120
+  serviceAccountName: {{ $name }}-collector
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: s3-test
+      image: {{ include "radar-cur.image" . }}
+      imagePullPolicy: {{ include "radar-cur.pullPolicy" . }}
+      command: [python3, src/collect-eks-pilot.py, --check-s3]
+      env:
+        {{- include "radar-cur.s3Env" . | nindent 8 }}
+      volumeMounts:
+        - {name: feeds, mountPath: /config, readOnly: true}
+  volumes:
+    - name: feeds
+      configMap: {name: {{ $name }}-feeds}
+{{- end }}

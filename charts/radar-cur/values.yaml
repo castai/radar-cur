@@ -1,0 +1,29 @@
+image:
+  repository: us-docker.pkg.dev/demos-321800/radar-cur-public/radar-cur
+  tag: latest
+  pullPolicy: ""
+imagePullSecrets: []
+aws:
+  enabled: true
+  region: us-east-1
+  roleArn: ""
+  feeds: []
+  clusterArns: {}
+cast:
+  region: us
+  organizationId: ""
+  existingSecret: radar-cur-cast
+  key: CAST_API_KEY
+database:
+  host: ""
+  existingSecret: radar-cur-db
+  writerKey: PGPASSWORD
+  readerKey: GRAFANA_DB_PASSWORD
+  storage: 10Gi
+  storageClassName: ""
+  existingClaim: ""
+collector:
+  schedule: "*/15 * * * *"
+  storage: 10Gi
+  storageClassName: ""
+  existingClaim: ""

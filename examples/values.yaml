@@ -1,0 +1,13 @@
+aws:
+  region: us-east-1
+  roleArn: arn:aws:iam::123456789012:role/radar-cur-reader
+  feeds:
+    - id: eks-split
+      bucket: example-company-cur
+      prefix: finops
+      export: eks-split
+cast:
+  region: us
+  organizationId: "00000000-0000-0000-0000-000000000000"
+  existingSecret: radar-cur-cast
+  key: CAST_API_KEY
